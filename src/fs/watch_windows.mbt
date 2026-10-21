@@ -63,6 +63,12 @@ fn WindowsWatcher::WindowsWatcher(
 
 ///|
 #cfg(any(target="wasm", platform="windows"))
+impl WatcherBackend for WindowsWatcher with fn retirement_tasks(self) {
+  self.event_processor.map(task => [task]).unwrap_or([])
+}
+
+///|
+#cfg(any(target="wasm", platform="windows"))
 impl WatcherBackend for WindowsWatcher with fn close(self) {
   if self.event_processor is Some(coro) {
     coro.cancel()

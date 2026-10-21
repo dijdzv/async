@@ -84,6 +84,12 @@ fn KqueueWatcher::KqueueWatcher(
 
 ///|
 #cfg(any(target="wasm", not(platform="windows")))
+impl WatcherBackend for KqueueWatcher with fn retirement_tasks(_self) {
+  []
+}
+
+///|
+#cfg(any(target="wasm", not(platform="windows")))
 impl WatcherBackend for KqueueWatcher with fn close(self) {
   self.kqueue.close()
   for file in self.watched.values() {

@@ -13,6 +13,24 @@
 // limitations under the License.
 
 ///|
+async test "watch joined close supports prior close and immediate directory reuse" {
+  @async.with_timeout(3000, () => {
+    let path = @fs.tmpdir(prefix="watch-joined-close")
+    defer @fs.rmdir(path, recursive=true)
+    let watcher = @fs.Watcher(path)
+    defer @async.protect_from_cancel(() => watcher.close_and_wait())
+    @fs.write_file("\{path}/pending", "pending change")
+    watcher.close()
+    watcher.close_and_wait()
+    watcher.close_and_wait()
+    @fs.rmdir(path, recursive=true)
+    @fs.mkdir(path)
+    @fs.write_file("\{path}/reused", "new directory lifetime")
+    assert_eq(@fs.read_file("\{path}/reused").text(), "new directory lifetime")
+  })
+}
+
+///|
 enum TestFile {
   File(String) // content of file
   Dir(Map[String, TestFile])

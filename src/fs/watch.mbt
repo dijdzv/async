@@ -125,6 +125,7 @@ priv struct WatchedFile {
 
 ///|
 priv trait WatcherBackend {
+  fn retirement_tasks(Self) -> Array[@coroutine.Coroutine]
   fn close(Self) -> Unit
   async fn wait(Self) -> Unit
   async fn add_file(
@@ -148,16 +149,63 @@ struct Watcher {
   ignored_paths : (String) -> Bool
   report_child_event : Bool
   mut synchronize_task : @coroutine.Coroutine?
+  mut retirement_tasks : Array[@coroutine.Coroutine]?
 }
 
 ///|
 pub fn Watcher::close(self : Watcher) -> Unit {
+  guard self.retirement_tasks is None else { return }
+  let tasks : Array[@coroutine.Coroutine] = []
+  if self.backend is Some(backend) {
+    for task in backend.retirement_tasks() {
+      if !tasks.contains(task) {
+        tasks.push(task)
+      }
+    }
+  }
+  if self.synchronize_task is Some(task) && !tasks.contains(task) {
+    tasks.push(task)
+  }
+  // Why Not: backend close may clear its handles before an asynchronous caller can join them.
+  self.retirement_tasks = Some(tasks)
   if self.backend is Some(backend) {
     self.backend = None
     backend.close()
   }
   if self.synchronize_task is Some(task) {
     task.cancel()
+  }
+}
+
+///|
+/// Close the watcher and wait for its owned background work to terminate.
+///
+/// Cancel and join caller-owned `wait`/`wait_any` operations before calling this
+/// method. It joins the watcher's backend and synchronization work, not external
+/// readers. Successful return means that work is terminal and its existing
+/// cleanup routines have returned; it does not certify that every OS close
+/// succeeded.
+///
+/// A previous synchronous `close` is supported. Repeated calls join the same
+/// work and return normally, or raise the same first captured background error
+/// after all captured work terminates. Errors discarded before closing cannot
+/// be recovered. Canceling this wait leaves closing work and its results intact
+/// so another caller can await them. The wait is not shielded from cancellation.
+pub async fn Watcher::close_and_wait(self : Watcher) -> Unit {
+  self.close()
+  @coroutine.check_cancellation()
+  let mut failure : Error? = None
+  for task in self.retirement_tasks.unwrap() {
+    try ignore(task.wait()) catch {
+      error =>
+        if failure is None {
+          failure = Some(error)
+        }
+    }
+  }
+  @coroutine.check_cancellation()
+  if failure is Some(error) {
+    raise error
   }
 }
 
@@ -311,6 +359,7 @@ pub async fn Watcher::Watcher(
     ignored_paths,
     report_child_event,
     synchronize_task: None,
+    retirement_tasks: None,
   }
   errdefer self.close()
   let backend = self.new_backend(
@@ -715,9 +764,17 @@ async fn Watcher::scan_dir(
 
 ///|
 async fn Watcher::synchronize_tree(self : Watcher, context~ : String) -> Unit {
+  guard self.retirement_tasks is None else {
+    raise Failure("watcher already closed")
+  }
   if self.synchronize_task is Some(task) {
     match task.wait() {
-      Continue => return
+      Continue => {
+        guard self.retirement_tasks is None else {
+          raise Failure("watcher already closed")
+        }
+        return
+      }
       Cancelled => raise Failure("watcher already closed")
     }
   }
@@ -732,7 +789,12 @@ async fn Watcher::synchronize_tree(self : Watcher, context~ : String) -> Unit {
   }
   self.synchronize_task = Some(task)
   match task.wait() {
-    Continue => return
+    Continue => {
+      guard self.retirement_tasks is None else {
+        raise Failure("watcher already closed")
+      }
+      return
+    }
     Cancelled => raise Failure("watcher already closed")
   }
 }

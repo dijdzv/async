@@ -79,6 +79,12 @@ fn InotifyWatcher::InotifyWatcher(
 
 ///|
 #cfg(any(target="wasm", not(platform="windows")))
+impl WatcherBackend for InotifyWatcher with fn retirement_tasks(self) {
+  self.event_processor.map(task => [task]).unwrap_or([])
+}
+
+///|
+#cfg(any(target="wasm", not(platform="windows")))
 impl WatcherBackend for InotifyWatcher with fn close(self) {
   self.inotify.close()
   if self.event_processor is Some(coro) {
